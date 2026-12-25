@@ -5,7 +5,7 @@ const {
   collectDigest,
   openDigest,
   openDiscoverTab,
-  cdpPort,
+  cdpUrl,
   headlessWarning,
   chromeCommand,
   prepareChromeLaunch,
@@ -15,7 +15,10 @@ test("collectDigest serves the API Top cards and scrapes other categories", () =
   const calls = [];
   const logFn = () => {};
   const { allData, blocked } = collectDigest({
-    openTab: () => calls.push("open"),
+    openTab: ({ logFn: logger }) => {
+      assert.equal(logger, logFn);
+      calls.push("open");
+    },
     fetchFeed: ({ logFn: logger }) => {
       assert.equal(logger, logFn);
       calls.push("feed");
@@ -44,7 +47,7 @@ test("openDigest invokes xdg-open with the output path as one argument", () => {
     logFn: (message) => logs.push(message),
   });
 
-  assert.deepEqual(calls, [["xdg-open", [outPath], { stdio: "ignore" }]]);
+  assert.deepEqual(calls, [["xdg-open", [outPath], { stdio: "ignore", timeout: 10000, killSignal: "SIGKILL" }]]);
   assert.deepEqual(logs, ["Opened in browser"]);
 });
 
@@ -62,9 +65,25 @@ test("openDiscoverTab navigates to Top and returns when the title is ready", () 
   assert.deepEqual(calls, ["https://www.perplexity.ai/discover/top", "title"]);
 });
 
-test("cdpPort returns the explicit port", () => {
-  assert.equal(cdpPort("http://example.invalid:9333"), "9333");
+// ── cdpUrl ──────────────────────────────────────────────────────────
+
+test("cdpUrl accepts loopback addresses with a port and always answers with 127.0.0.1", () => {
+  assert.equal(cdpUrl("http://127.0.0.1:9333"), "http://127.0.0.1:9333");
+  assert.equal(cdpUrl("http://127.0.0.1:9333/"), "http://127.0.0.1:9333");
+  assert.equal(cdpUrl("http://localhost:1"), "http://127.0.0.1:1");
+  assert.equal(cdpUrl("http://localhost:65535"), "http://127.0.0.1:65535");
 });
+
+// Chrome would not listen at any of these, or not where the script looks.
+for (const raw of [
+  "9223", "127.0.0.1:9223", "http://127.0.0.1", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://127.0.0.1:9223x",
+  "https://127.0.0.1:9223", "ws://127.0.0.1:9223", "http://[::1]:9223", "http://192.0.2.1:9223", // gitleaks:allow (documentation addresses)
+  "http://example.invalid:9223", "http://127.0.0.1:9223/json", " http://127.0.0.1:9223", "http://127.0.0.1:009223",
+]) {
+  test(`cdpUrl refuses ${JSON.stringify(raw)}`, () => {
+    assert.throws(() => cdpUrl(raw), { message: `PERPLEXITY_CDP must be http://127.0.0.1:<port> (got ${JSON.stringify(raw)})` });
+  });
+}
 
 test("headlessWarning reports an existing headless Chrome", () => {
   assert.match(headlessWarning('{"Browser":"HeadlessChrome/123"}'), /CDP port is headless/);
@@ -91,7 +110,7 @@ test("prepareChromeLaunch creates the profile and calls lock cleanup before prep
   const userDataDir = "/scratch/profile";
   const logFn = () => {};
   const launch = prepareChromeLaunch({
-    cdpUrl: "http://example.invalid:9333",
+    port: "9333",
     userDataDir,
     access: (...args) => calls.push(["access", ...args]),
     mkdir: (...args) => calls.push(["mkdir", ...args]),
@@ -262,9 +281,14 @@ test("collectDigest backfills missing publish times of scraped cards from the AP
   assert.deepEqual(published("finance"), ["7 hours ago"]);
   // Top shows the API cards as they are: one without a time stays without.
   assert.deepEqual(published("top"), ["2 hours ago", "3 hours ago", null, "4 hours ago", "5 hours ago", null, "6 hours ago", null, "7 hours ago"]);
+  // A backfill that matches nothing is logged too: it would otherwise look
+  // like a run without missing times.
   assert.deepEqual(logs.filter((message) => message.includes("from API")), [
     "  Tech & Science: +3 publish time(s) from API",
     "  Business: +1 publish time(s) from API",
+    "  Arts & Culture: +0 publish time(s) from API",
+    "  Sports: +0 publish time(s) from API",
+    "  Entertainment: +0 publish time(s) from API",
   ]);
 });
 
@@ -306,43 +330,99 @@ function titleReader(answers) {
   return reader;
 }
 
+// A clock that only the fake sleep (and a slow title read) moves.
+function fakeClock() {
+  const clock = { time: 0, sleeps: [] };
+  clock.now = () => clock.time;
+  clock.sleep = (ms) => {
+    clock.sleeps.push(ms);
+    clock.time += ms;
+  };
+  return clock;
+}
+
 test("openDiscoverTab waits after an empty, failed or challenged title read", () => {
   const title = titleReader(["", " \n", new Error("Execution context was destroyed"), "Just a moment...", "Discover - Perplexity"]);
-  const sleeps = [];
-  openDiscoverTab({ nav: quiet, title, sleep: (ms) => sleeps.push(ms) });
+  const { now, sleep, sleeps } = fakeClock();
+  openDiscoverTab({ nav: quiet, title, sleep, now });
 
   assert.equal(title.reads, 5);
   assert.deepEqual(sleeps, [1000, 1000, 1000, 1000]);
 });
 
-test("openDiscoverTab reports the interstitial after 31 title reads a second apart", () => {
+test("openDiscoverTab reports the interstitial after 30 seconds of title reads", () => {
   const navs = [];
   const title = titleReader(["Just a moment..."]);
-  const sleeps = [];
+  const { now, sleep, sleeps } = fakeClock();
   assert.throws(
-    () => openDiscoverTab({ nav: (url) => navs.push(url), title, sleep: (ms) => sleeps.push(ms) }),
+    () => openDiscoverTab({ nav: (url) => navs.push(url), title, sleep, now }),
     { message: 'bot challenge: page is a Cloudflare interstitial (title "Just a moment...")', botChallenge: true },
   );
 
   assert.deepEqual(navs, ["https://www.perplexity.ai/discover/top"]);
-  assert.equal(title.reads, 31);
-  assert.deepEqual(sleeps, Array(31).fill(1000));
+  assert.equal(title.reads, 30);
+  assert.deepEqual(sleeps, Array(29).fill(1000));
+});
+
+test("openDiscoverTab counts slow title reads against the 30 seconds and bounds each one", () => {
+  const clock = fakeClock();
+  const limits = [];
+  const title = (timeoutMs) => {
+    limits.push(timeoutMs);
+    clock.time += timeoutMs; // every read hangs until its limit
+    throw new Error("timed out");
+  };
+  assert.throws(() => openDiscoverTab({ nav: quiet, title, sleep: clock.sleep, now: clock.now }), /timed out/);
+
+  assert.deepEqual(limits, [15000, 14000]);
+  assert.equal(clock.time, 30000);
+});
+
+test("openDiscoverTab does not read the title again at the end of the 30 seconds", () => {
+  const clock = fakeClock();
+  const title = titleReader([""]);
+  // One sleep takes the rest of the time, as after a suspend.
+  assert.throws(() => openDiscoverTab({ nav: quiet, title, sleep: () => { clock.time = 30000; }, now: clock.now }), /stayed empty/);
+  assert.equal(title.reads, 1);
+});
+
+test("openDiscoverTab logs a failed navigation to stderr by default", (t) => {
+  const write = t.mock.method(process.stderr, "write", () => true);
+  let navs = 0;
+  openDiscoverTab({ nav: () => { if (++navs === 1) throw new Error("no answer"); }, title: () => "Discover" });
+  assert.deepEqual(write.mock.calls.map((call) => call.arguments[0]), ["[news] Discover did not open (no answer); retrying once\n"]);
+});
+
+test("openDiscoverTab opens the page again after one failed navigation, and only once", () => {
+  const logs = [];
+  const navs = [];
+  const nav = (url) => {
+    navs.push(url);
+    if (navs.length === 1) throw new Error("timed out after 15000 ms");
+  };
+  openDiscoverTab({ nav, title: () => "Discover", logFn: (message) => logs.push(message) });
+  assert.deepEqual(navs, Array(2).fill("https://www.perplexity.ai/discover/top"));
+  assert.deepEqual(logs, ["Discover did not open (timed out after 15000 ms); retrying once"]);
+
+  let failures = 0;
+  const dead = () => { throw new Error(`failure ${++failures}`); };
+  assert.throws(() => openDiscoverTab({ nav: dead, title: () => assert.fail("read a title"), logFn: quiet }), { message: "failure 2" });
 });
 
 test("openDiscoverTab reports the last eval error when every title read fails", () => {
   const title = titleReader([new Error("first eval failure"), new Error("last eval failure")]);
   assert.throws(
-    () => openDiscoverTab({ nav: quiet, title, sleep: quiet }),
+    () => openDiscoverTab({ nav: quiet, title, ...fakeClock() }),
     (error) => error.message === "Could not read Discover page title: last eval failure" && !error.botChallenge,
   );
 
-  assert.equal(title.reads, 31);
+  assert.equal(title.reads, 30);
 });
 
 test("openDiscoverTab reports thrown non-Error values as text", () => {
   for (const thrown of ["eval exited 1", undefined]) {
     assert.throws(
-      () => openDiscoverTab({ nav: quiet, title: () => { throw thrown; }, sleep: quiet }),
+      () => openDiscoverTab({ nav: quiet, title: () => { throw thrown; }, ...fakeClock() }),
       (error) => error.message === `Could not read Discover page title: ${thrown}` && !error.botChallenge,
     );
   }
@@ -351,24 +431,34 @@ test("openDiscoverTab reports thrown non-Error values as text", () => {
 test("openDiscoverTab reports a timeout for titles that stay empty", () => {
   const title = titleReader([""]);
   assert.throws(
-    () => openDiscoverTab({ nav: quiet, title, sleep: quiet }),
+    () => openDiscoverTab({ nav: quiet, title, ...fakeClock() }),
     (error) => error.message === "Discover page title stayed empty" && !error.botChallenge,
   );
-  assert.equal(title.reads, 31);
+  assert.equal(title.reads, 30);
+});
+
+test("openDiscoverTab reports the eval error when title reads fail after an empty title", () => {
+  assert.throws(
+    () => openDiscoverTab({ nav: quiet, title: titleReader(["", new Error("tab crashed")]), ...fakeClock() }),
+    (error) => error.message === "Could not read Discover page title: tab crashed" && !error.botChallenge,
+  );
+});
+
+test("openDiscoverTab forgets an eval error once a later title read works", () => {
+  assert.throws(
+    () => openDiscoverTab({ nav: quiet, title: titleReader([new Error("page is loading"), ""]), ...fakeClock() }),
+    { message: "Discover page title stayed empty" },
+  );
+});
+
+test("openDiscoverTab reports a challenge even when the last title reads fail", () => {
+  assert.throws(
+    () => openDiscoverTab({ nav: quiet, title: titleReader(["Just a moment...", new Error("tab crashed")]), ...fakeClock() }),
+    (error) => error.message === 'bot challenge: page is a Cloudflare interstitial (title "Just a moment...")' && error.botChallenge,
+  );
 });
 
 // ── Chrome launch helpers ───────────────────────────────────────────
-
-test("cdpPort uses the HTTP and HTTPS defaults for implicit or canonicalized ports", () => {
-  assert.equal(cdpPort("http://example.invalid"), "80");
-  assert.equal(cdpPort("http://example.invalid:80"), "80");
-  assert.equal(cdpPort("https://example.invalid"), "443");
-  assert.equal(cdpPort("https://example.invalid:443"), "443");
-});
-
-test("cdpPort falls back to 9222 for another scheme without a port", () => {
-  assert.equal(cdpPort("tcp://example.invalid"), "9222");
-});
 
 test("headlessWarning stays quiet for a headed Chrome", () => {
   assert.equal(headlessWarning('{"Browser":"Chrome/140.0.7339.80"}'), null);
@@ -381,8 +471,7 @@ test("chromeCommand starts Chrome itself, headless, without xvfb-run", () => {
     cmd: "/scratch/chrome",
     args: [
       "--remote-debugging-port=9333", "--user-data-dir=/scratch/profile", "--no-first-run",
-      "--no-default-browser-check", "--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox",
-      "--headless=new",
+      "--no-default-browser-check", "--disable-gpu", "--disable-dev-shm-usage", "--headless=new",
     ],
   });
 });
@@ -401,7 +490,7 @@ function launchWith(executables) {
   const steps = [];
   const logs = [];
   const launch = prepareChromeLaunch({
-    cdpUrl: "http://example.invalid:9333",
+    port: "9333",
     userDataDir: "/scratch/profile",
     access: (file, mode) => {
       checked.push(file);

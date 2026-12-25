@@ -90,6 +90,44 @@ test("returns null for empty/too-short leaf text with no sources", () => {
   assert.equal(parseCardFromLeaves(["short"]), null);
 });
 
+// ── Cards without a headline ────────────────────────────────────────
+
+for (const leafTexts of [
+  ["29 sources"],
+  ["29 sources", "3 sources"],
+  ["Published", "3 hours ago", "29 sources"],
+  ["Published", "Jul 9, 2026", "29 sources"],
+  ["Published", "yesterday", "29 sources"],
+  ["2 weeks ago", "29 sources"],
+  ["just now", "1 source"],
+  [" \t", "29 sources"],
+]) {
+  test(`a card with only metadata is rejected: ${JSON.stringify(leafTexts)}`, () => {
+    assert.equal(parseCardFromLeaves(leafTexts), null);
+  });
+}
+
+test("a short headline is kept when the card has a source count", () => {
+  assert.deepEqual(parseCardFromLeaves(["Fed cuts", "5 sources"]), { headline: "Fed cuts", published: null, sources: "5" });
+});
+
+test("a headline without a source count needs 10 characters", () => {
+  assert.equal(parseCardFromLeaves(["123456789"]), null);
+  assert.equal(parseCardFromLeaves(["1234567890"]).headline, "1234567890");
+  assert.equal(parseCardFromLeaves(["12345678901"]).headline, "12345678901");
+});
+
+test("a headline that contains a time or a date is not metadata", () => {
+  for (const headline of [
+    "3 hours ago the talks ended", "The talks ended 3 hours ago", "What changed since Jul 9, 2026", "Jul 9, 2026 is the new deadline",
+    "Published papers fall for a third year", "Full inquiry report finally published",
+  ]) {
+    assert.equal(parseCardFromLeaves([headline, "5 sources"]).headline, headline);
+  }
+});
+
+// ── Publish time ────────────────────────────────────────────────────
+
 test("published leaf without valid date pattern is not captured", () => {
   // If the leaf after "Published" doesn't match a known date/time pattern,
   // published should be null (don't capture garbage).

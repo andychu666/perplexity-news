@@ -41,19 +41,21 @@ node scripts/daily-news.js --open
 ### Prerequisites
 
 - **Node.js** `>= 18`
-- **Chrome/Chromium** installed — auto-detected from common paths and auto-started on port `9222` if not already running
+- **Chrome/Chromium** installed — auto-detected from common paths and auto-started on port `9223` if not already running. It runs with its sandbox on, so do not run the script as root.
 - **xvfb** (`sudo apt install xvfb`) — recommended. Chrome must run **headed**: since 2026-11-21 Cloudflare challenges headless Chrome (HTTP 403, `cf-mitigated: challenge`, "Just a moment..." page), while a headed Chrome passes the check by itself in a few seconds. With `xvfb-run` the script starts Chrome in a virtual display, so no window appears. Without it, the script falls back to headless Chrome, which is likely to be blocked.
 
-> **A visible Chrome window is OK.** A normal Chrome that you start yourself on port `9222` (with a window on your desktop) works too: the script reuses any Chrome already on that port. Only a *headless* Chrome on the port is a problem — the script logs a warning; close it so the next run starts a headed one.
+> **Your own Chrome is not touched.** The script drives only a Chrome that uses its profile, `~/.cache/perplexity-news`. When another Chrome or another program holds the port, the run ends with an error and exit code 1. When another Chrome takes over the port during a run, the run does not touch it. A *headless* Chrome with that profile is reused with a warning; close it so the next run starts a headed one.
 >
 > The script never solves or evades the challenge: no user-agent spoofing, no stealth flags. It only runs a normal browser. If Cloudflare gets stricter later, runs can be blocked again (#27).
-- **pi browser-tools** at `~/.pi/agent/skills/pi-skills/browser-tools/` — the script uses `browser-nav.js` and `browser-eval.js` from this skill. This is the only setup dependency; no separate `puppeteer-core` install needed.
+- **pi browser-tools** at `~/.pi/agent/skills/pi-skills/browser-tools/` — `scripts/browser-cdp.js` uses the `puppeteer-core` of this skill. This is the only setup dependency; no separate `puppeteer-core` install needed.
 
-If no Chrome is listening on port `9222`, the script starts headed Chrome under `xvfb-run`. It falls back to headless Chrome when `xvfb-run` is unavailable. You can also start Chrome yourself.
+If no Chrome is listening on port `9223`, the script starts headed Chrome under `xvfb-run`. It falls back to headless Chrome when `xvfb-run` is unavailable. To see the browser work, start Chrome yourself with the script's profile and port:
 
 ```bash
-~/.pi/agent/skills/pi-skills/browser-tools/browser-start.js --profile
+google-chrome --user-data-dir="$HOME/.cache/perplexity-news" --remote-debugging-port=9223
 ```
+
+To use another port, set `PERPLEXITY_CDP=http://127.0.0.1:<port>`. Any other kind of address is refused.
 
 ## ⏰ Daily Cron
 
@@ -102,17 +104,21 @@ Dark-themed responsive layout with images:
 perplexity-news/
 ├── SKILL.md                       # Pi skill definition & usage guide
 ├── scripts/
-│   └── daily-news.js              # Main scraper + HTML generator
+│   ├── daily-news.js              # Main scraper + HTML generator
+│   └── browser-cdp.js             # One browser action in the scraper's Chrome
 ├── test/
 │   ├── api-helpers.test.js         # Feed card mapping and relative timestamps
 │   ├── bot-challenge.test.js       # Challenge handling, API paging, and retries
+│   ├── browser-cdp.test.js         # The browser helper with a fake puppeteer-core
 │   ├── card-parse.test.js          # Card metadata extraction
 │   ├── chrome-locks.test.js        # Chrome profile lock cleanup
+│   ├── chrome-process.test.js      # Stopping a started Chrome with its children
 │   ├── cli.test.js                 # CLI validation before browser startup
 │   ├── fake-browser.test.js        # Browser-facing code with fake subprocesses
 │   ├── html.test.js                # Digest card rendering and escaping
 │   ├── hydration-poll.test.js      # Card hydration polling
 │   ├── seams.test.js               # Digest collection and launch helpers
+│   ├── write-digest.test.js        # Atomic digest write
 │   └── mutants/
 │       └── run-mutants             # Mutation test runner
 ├── follow-ups/                    # Code review follow-up notes
@@ -123,7 +129,7 @@ perplexity-news/
 
 ## 🛠️ How It Works
 
-1. Ensures Chrome is running on `localhost:9222` (auto-starts it headed under `xvfb-run` if not)
+1. Ensures its own Chrome is running on `127.0.0.1:9223` (auto-starts it headed under `xvfb-run` if not)
 2. Opens Discover, waits for Cloudflare's check to pass, and fetches the Top feed from the API inside that tab
 3. Navigates to each other Perplexity Discover category page in sequence
 4. Waits for story cards to hydrate via poll loop with configurable timeout (#8)
@@ -139,9 +145,17 @@ If Cloudflare still answers with its challenge, the script does not retry that c
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--out <dir>` | `~/Downloads` | Output directory |
-| `--limit <N>` | `10` | Cards per category |
+| `--limit <N>` | `10` | Cards per category. Use a whole number from 1 up. |
 | `--open` | — | Open HTML after generation |
 | `--suffix <str>` | `""` | Append label to filename, e.g. `--suffix morning`. Use one or more ASCII letters, digits, hyphens, or underscores. |
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Digest saved with cards in all 6 categories |
+| `1` | No digest saved; an earlier digest with the same name is unchanged |
+| `2` | Digest saved, but one or more categories have no cards. The last `ERROR:` line names them |
 
 ## ✅ Tests
 
