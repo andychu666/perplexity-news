@@ -27,6 +27,10 @@ test("cardHtml escapes headline markup", () => {
   assert.doesNotMatch(html, /<script>/i);
 });
 
+test("cardHtml escapes ampersands once and every single quote", () => {
+  assert.match(cardHtml({ headline: "Trump's 'deal' Q&A" }), /<h3>Trump&#39;s &#39;deal&#39; Q&amp;A<\/h3>/);
+});
+
 test("cardHtml escapes source count markup", () => {
   const html = cardHtml({ sources: "<img onerror>" });
   assert.match(html, /&lt;img onerror&gt; sources/);

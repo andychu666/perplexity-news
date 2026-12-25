@@ -22,6 +22,28 @@ test("parseArgs keeps filename-safe suffixes and exits 1 on an unsafe one, in pr
   assert.throws(() => parseArgs(["--suffix", "a/b"]), { message: "process.exit(1)" });
 });
 
+test("parseArgs takes a whole --limit from 1 up and a non-empty --out, and exits 1 on anything else", (t) => {
+  const errors = [];
+  t.mock.method(console, "error", (message) => errors.push(message));
+  t.mock.method(process, "exit", (code) => {
+    throw new Error(`process.exit(${code})`);
+  });
+  const rejects = (argv, message) => {
+    errors.length = 0;
+    assert.throws(() => parseArgs(argv), { message: "process.exit(1)" }, argv.join(" "));
+    assert.deepEqual(errors, [message]);
+  };
+
+  for (const limit of [1, 9, 10, 250]) assert.equal(parseArgs(["--limit", String(limit)]).limit, limit);
+  for (const limit of ["", "0", "-5", "05", "2.5", "1e3", "10x", "x10", " 10", "ten"]) {
+    rejects(["--limit", limit], `ERROR: --limit must be a whole number from 1 up (got ${JSON.stringify(limit)})`);
+  }
+  rejects(["--limit"], "ERROR: --limit requires a number");
+  assert.equal(parseArgs(["--out", "digests"]).out, "digests");
+  rejects(["--out", ""], "ERROR: --out requires a path");
+  rejects(["--out"], "ERROR: --out requires a path");
+});
+
 test("the CLI rejects invalid suffixes before starting Chrome", (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "news-cli-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

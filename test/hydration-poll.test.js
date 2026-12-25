@@ -88,6 +88,49 @@ test("waitForHydratedCards stops before sleeping past the deadline", () => {
   assert.match(harness.logs[0], /Business: no cards after 0.45s hydration wait/);
 });
 
+test("waitForHydratedCards counts slow polls against the deadline and bounds each one", () => {
+  let time = 0;
+  const limits = [];
+  waitForHydratedCards({
+    categoryName: "Arts",
+    evaluateCount: (timeoutMs) => {
+      limits.push(timeoutMs);
+      time += timeoutMs; // every poll hangs until its limit
+      return 0;
+    },
+    sleep: (ms) => { time += ms; },
+    now: () => time,
+    logFn: () => {},
+    initialWaitMs: 1000,
+    pollMs: 500,
+    maxWaitMs: 20000,
+  });
+
+  assert.deepEqual(limits, [15000, 3500]);
+  assert.equal(time, 20000);
+});
+
+test("waitForHydratedCards keeps its deadline when the system clock steps back", (t) => {
+  let elapsed = 0;
+  let polls = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  // The step comes between two polls: the hardware clock was 8 h ahead.
+  t.mock.method(Date, "now", () => (elapsed < 12000 ? elapsed + 8 * 3600000 : elapsed));
+  waitForHydratedCards({
+    categoryName: "Tech",
+    evaluateCount: () => { polls++; return 0; },
+    sleep: (ms) => {
+      elapsed += ms;
+      assert.ok(elapsed < 60000, "still polling after a minute");
+    },
+    logFn: () => {},
+  });
+
+  // 10 s first, then every 1.5 s while the next poll still fits in 20 s.
+  assert.equal(polls, 7);
+  assert.equal(elapsed, 19000);
+});
+
 test("waitForHydratedCards sleeps with a blocking Atomics.wait by default", (t) => {
   // A 0 ms timeout runs the real call's checks without the wait: "timed-out"
   // means it would block for `ms`, "not-equal" that it returns at once.
@@ -128,4 +171,21 @@ test("waitForHydratedCards records eval failures and continues polling", () => {
   assert.deepEqual(result, { cardCount: 4, pollErrors: 1 });
   assert.equal(harness.calls, 2);
   assert.match(harness.logs[0], /Top: hydration poll eval failed/);
+});
+
+test("waitForHydratedCards takes an answer that is not a number as no cards", () => {
+  const clock = { time: 0 };
+  const logs = [];
+  const result = waitForHydratedCards({
+    categoryName: "Top",
+    evaluateCount: () => "undefined\n",
+    sleep: (ms) => { clock.time += ms; },
+    now: () => clock.time,
+    logFn: (message) => logs.push(message),
+    initialWaitMs: 100,
+    pollMs: 100,
+    maxWaitMs: 500,
+  });
+  assert.deepEqual(result, { cardCount: 0, pollErrors: 0 });
+  assert.equal(logs.length, 1);
 });

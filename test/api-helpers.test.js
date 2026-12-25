@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { relativeTime, normalizeTitle, apiCard, selectTopApiCards } = require("../scripts/daily-news.js");
+const { relativeTime, normalizeTitle, apiCard, usableCards } = require("../scripts/daily-news.js");
 
 const now = Date.parse("2025-01-02T12:00:00.000Z");
 const minutesAgo = (minutes) => new Date(now - minutes * 60000).toISOString();
@@ -90,19 +90,26 @@ test("apiCard: explicit URLs and fallback fields map to cards", (t) => {
   assert.strictEqual(card.imgSrc, "https://img/thumb.jpg");
 });
 
+test("apiCard: a root-relative item URL gets the Perplexity origin", () => {
+  assert.strictEqual(apiCard({ url: "/discover/top/story", slug: "other" }).href, "https://www.perplexity.ai/discover/top/story");
+  // Protocol-relative names another host, so it is not joined to the origin.
+  assert.strictEqual(apiCard({ url: "//example.com/story" }).href, "//example.com/story");
+  assert.strictEqual(apiCard({ url: "", slug: "abc" }).href, "https://www.perplexity.ai/discover/abc");
+});
+
 test("Top falls back when feed items have no headline", () => {
   const items = [{ slug: "missing-title" }, { title: "" }];
-  assert.deepStrictEqual(selectTopApiCards(items.map(apiCard)), []);
+  assert.deepStrictEqual(usableCards(items.map(apiCard)), []);
 });
 
 test("Top API cards filter whitespace headlines and keep usable cards", () => {
   const items = [{ title: " \t\n" }, { short_title: " " }, { title: "Headline", slug: "abc" }];
   const cards = items.map(apiCard);
-  assert.deepStrictEqual(selectTopApiCards(cards), [cards[2]]);
+  assert.deepStrictEqual(usableCards(cards), [cards[2]]);
 });
 
 test("Top API cards skip null cards and non-string headlines and keep feed order", () => {
   const first = { headline: "First" };
   const second = { headline: "Second" };
-  assert.deepStrictEqual(selectTopApiCards([null, { headline: 42 }, first, { headline: " " }, second]), [first, second]);
+  assert.deepStrictEqual(usableCards([null, { headline: 42 }, first, { headline: " " }, second]), [first, second]);
 });
